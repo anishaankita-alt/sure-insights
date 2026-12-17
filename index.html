@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>School onboarding</title>
+<script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--ink:#152a3a;--bg:#eef3f5;--card:#fff;--line:#d8e2e7;--teal:#0f766e;--amber:#b45309;--red:#b42318}
+*{box-sizing:border-box}body{margin:0;padding:20px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header,.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center}header h1{margin:0 auto 0 0;font-size:24px}
+.filters{margin:16px 0}select,input,button{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:100%}
+button{background:var(--ink);color:#fff;cursor:pointer}
+.kpis,.charts{display:grid;gap:12px;margin-bottom:12px}.kpis{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.charts{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.kpis b{display:block;font-size:30px}h2{font-size:15px;margin:0 0 8px}.chart{position:relative;height:250px}
+.wide{grid-column:1/-1}.scroll{overflow:auto;max-height:560px}table{border-collapse:collapse;white-space:nowrap}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:#fff;cursor:pointer}td.long{white-space:normal;min-width:320px}
+.tag{padding:2px 8px;border-radius:20px;color:#fff}.Onboarded{background:var(--teal)}.Pending{background:var(--amber)}.Dropped{background:var(--red)}
+#err{color:var(--red)}
+</style></head><body>
+<header><h1>School onboarding progress</h1><span id="updated">Loading…</span><button onclick="load()">Refresh</button></header>
+<div id="err" role="alert"></div>
+<div class="filters" id="filters">
+<input id="q" type="search" placeholder="Search all columns" aria-label="Search">
+<span id="selects"></span>
+<label>Met from <input type="date" id="from"></label><label>to <input type="date" id="to"></label>
+<button id="clear">Clear filters</button></div>
+<div class="kpis" id="kpis"></div>
+<div class="charts" id="charts"></div>
+<div class="box"><h2>School details</h2><div class="scroll"><table id="table"></table></div></div>
+<script>
+const FILTERS={school:'School',stage:'Meeting status',onboarding:'Onboarding',final:'Final status',contact:'Contact',champion:'Champion',temp:'Temperature',group:'School group'};
+const CHARTS=[['onb','Onboarding progress','doughnut'],['stage','Meeting status (Stage)','bar'],['final','Final status','bar'],['month','First meetings by month','bar'],['teach','Teachers and demo licences by school','bar']];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let data,charts={},sort={i:-1,dir:1},busy=false;
+
+CHARTS.forEach(([id,title])=>$('charts').insertAdjacentHTML('beforeend',
+ `<div class="box ${id==='teach'?'wide':''}"><h2>${title}</h2><div class="chart"><canvas id="${id}"></canvas></div></div>`));
+$('selects').style.display='contents';
+for(const k in FILTERS)$('selects').insertAdjacentHTML('beforeend',`<select id="f_${k}" aria-label="${FILTERS[k]}"></select>`);
+$('filters').addEventListener('input',render);
+$('clear').onclick=()=>{$('filters').querySelectorAll('input,select').forEach(e=>e.value='');render()};
+
+let code='';try{code=sessionStorage.getItem('code')||''}catch(e){}
+function load(){
+ if(busy)return;
+ if(!code)code=prompt('Enter the access code')||'';
+ if(!code){$('updated').textContent='Press Refresh to enter the access code';return}
+ busy=true;
+ fetch(API_URL,{method:'POST',body:JSON.stringify({code:code})}).then(r=>r.json()).then(d=>{
+  if(d.error){if(d.error==='Wrong access code'){code='';data=null;}throw new Error(d.error)}
+  try{sessionStorage.setItem('code',code)}catch(e){}
+  data=d;$('err').textContent='';$('updated').textContent='Last updated '+new Date().toLocaleString();options();render();
+ }).catch(e=>{$('err').textContent='Could not refresh: '+e.message}).finally(()=>{busy=false});
+}
+function options(){
+ for(const k in FILTERS){const s=$('f_'+k),old=s.value;
+  const v=[...new Set(data.rows.map(r=>r[k]).filter(Boolean))];if(old&&!v.includes(old))v.push(old);
+  s.hidden=!v.length;
+  s.innerHTML=`<option value="">${FILTERS[k]}: all</option>`+v.sort().map(x=>`<option>${esc(x)}</option>`).join('');
+  s.value=old;}
+}
+function count(rows,k){const o={};rows.forEach(r=>{const x=r[k]||'(blank)';o[x]=(o[x]||0)+1});return o}
+function draw(id,type,labels,sets){
+ let c=charts[id];
+ if(!c)c=charts[id]=new Chart($(id),{type:type,data:{},options:{maintainAspectRatio:false,plugins:{legend:{display:id==='onb'||id==='teach'}}}});
+ c.data={labels:labels,datasets:sets};c.update();
+}
+function render(){
+ if(!data)return;
+ const q=$('q').value.toLowerCase(),from=$('from').value,to=$('to').value;
+ const rows=data.rows.filter(r=>
+  Object.keys(FILTERS).every(k=>!$('f_'+k).value||r[k]===$('f_'+k).value)
+  &&(!q||r.cells.join(' ').toLowerCase().includes(q))
+  &&(!from||r.date>=from)&&(!to||(r.date&&r.date<=to)));
+ const n=f=>rows.filter(f).length,sum=k=>rows.reduce((a,r)=>a+r[k],0);
+ const kpi=[['Total schools',rows.length],['Meetings completed',n(r=>r.met)],['Schools onboarded',n(r=>r.onboarding==='Onboarded')],
+  ['Pending onboarding',n(r=>r.onboarding==='Pending')],['Dropped',n(r=>r.onboarding==='Dropped')],['Active (trial on)',n(r=>r.active)],
+  ['Yet to be initiated',n(r=>r.notStarted)],['Teachers identified (minimum)',sum('teachers').toLocaleString()],
+  data.hasTeachersOn?['Teachers onboarded',sum('teachersOn')]:['Demo licences given',sum('licences')]];
+ $('kpis').innerHTML=kpi.map(([l,v])=>`<div class="box">${l}<b>${v}</b></div>`).join('');
+ const o=['Onboarded','Pending','Dropped'];
+ draw('onb','doughnut',o,[{data:o.map(x=>n(r=>r.onboarding===x)),backgroundColor:['#0f766e','#b45309','#b42318']}]);
+ for(const [id,k] of [['stage','stage'],['final','final']]){const c=count(rows,k);
+  draw(id,'bar',Object.keys(c),[{label:'Schools',data:Object.values(c),backgroundColor:'#27607d'}]);}
+ const m=count(rows.filter(r=>r.date),'date'),mm={};
+ Object.keys(m).sort().forEach(d=>mm[d.slice(0,7)]=(mm[d.slice(0,7)]||0)+m[d]);
+ draw('month','bar',Object.keys(mm),[{label:'Schools',data:Object.values(mm),backgroundColor:'#27607d'}]);
+ const sets=[{label:'Teachers identified',data:rows.map(r=>r.teachers),backgroundColor:'#9bb8c7'},
+  {label:'Demo licences',data:rows.map(r=>r.licences),backgroundColor:'#0f766e'}];
+ if(data.hasTeachersOn)sets.push({label:'Teachers onboarded',data:rows.map(r=>r.teachersOn),backgroundColor:'#b45309'});
+ draw('teach','bar',rows.map(r=>r.school.slice(0,22)),sets);
+ table(rows);
+}
+function table(rows){
+ const i=sort.i;
+ if(i>=0)rows=[...rows].sort((a,b)=>{const h=data.headers[i];
+  const x=/date/i.test(h)&&/meeting/i.test(h)?a.date:a.cells[i],y=/date/i.test(h)&&/meeting/i.test(h)?b.date:b.cells[i];
+  return String(x).localeCompare(String(y),undefined,{numeric:true})*sort.dir});
+ const box=$('table').parentNode,top=box.scrollTop,left=box.scrollLeft;
+ $('table').innerHTML='<tr><th>Onboarding</th>'+data.headers.map((h,j)=>`<th data-i="${j}">${esc(h)}${j===i?(sort.dir>0?' ▲':' ▼'):''}</th>`).join('')+'</tr>'+
+  (rows.map(r=>`<tr><td><span class="tag ${r.onboarding}">${r.onboarding}</span></td>`+r.cells.map(c=>`<td class="${c.length>80?'long':''}">${esc(c)}</td>`).join('')+'</tr>').join('')
+  ||'<tr><td>No schools match these filters.</td></tr>');
+ box.scrollTop=top;box.scrollLeft=left;
+}
+$('table').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;sort={i:+i,dir:sort.i===+i?-sort.dir:1};render()};
+load();setInterval(()=>{if(code)load()},30000);
+</script></body></html>
